@@ -34,7 +34,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.annotation.Autowire;
 import org.springframework.core.ResolvableType;
 import org.springframework.data.geo.GeoResults;
+import org.springframework.data.mapping.PropertyPath;
+import org.springframework.data.mapping.PropertyReferenceException;
 import org.springframework.data.repository.Repository;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.ReflectionUtils;
 
 /**
@@ -378,6 +381,64 @@ public class TypeDiscovererUnitTests {
 		assertThat(domainType.isAssignableFrom(actualType)).isTrue();
 	}
 
+	@Test // GH-3500
+	void superclassFieldsDoNotHideSubclassFields() {
+
+		TypeDiscoverer<?> discoverer = TypeDiscoverer.ofCached(ResolvableType.forClass(TheOne.class));
+
+		assertThat(discoverer.getProperty("theOne").getType()).isEqualTo(String.class);
+	}
+
+	@Test // GH-3492
+	void doesNotRetainUnknownPropertyNames() {
+
+		TypeInformation<?> information = TypeInformation.of(Person.class);
+
+		for (int i = 0; i < 1000; i++) {
+			assertThat(information.getProperty("attackerSupplied" + i)).isNull();
+		}
+
+		Object fields = ReflectionTestUtils.getField(information, "fields");
+
+		assertThat(fields).isInstanceOf(Lazy.class);
+		assertThat(((Lazy<?>) fields).get()).isInstanceOfSatisfying(Map.class, it -> {
+			assertThat(it).containsKeys("addresses", "addressIterable") //
+					.doesNotContainKeys("attackerSupplied0", "attackerSupplied999") //
+					.hasSizeLessThan(10);
+		});
+	}
+
+	@Test // GH-3492
+	void propertyPathLookupsDoNotRetainUnknownPropertyNames() {
+
+		for (int i = 0; i < 1000; i++) {
+
+			String source = "attackerSupplied" + i;
+
+			assertThatExceptionOfType(PropertyReferenceException.class)
+					.isThrownBy(() -> PropertyPath.from(source, Person.class));
+		}
+
+		Object fields = ReflectionTestUtils.getField(TypeInformation.of(Person.class), "fields");
+
+		assertThat(fields).isInstanceOf(Lazy.class);
+		assertThat(((Lazy<?>) fields).get()).isInstanceOfSatisfying(Map.class, it -> {
+			assertThat(it).doesNotContainKeys("attackerSupplied0", "attackerSupplied999") //
+					.hasSizeLessThan(10);
+		});
+	}
+
+	@Test // GH-3492
+	void resolvesFieldsAndAccessorOnlyProperties() {
+
+		TypeInformation<?> information = TypeInformation.of(WithAccessorOnlyProperty.class);
+
+		assertThat(information.getProperty("field").getType()).isEqualTo(Long.class);
+		assertThat(information.getProperty("accessorOnly").getType()).isEqualTo(String.class);
+		assertThat(information.getProperty("AccessorOnly")).isNull();
+		assertThat(information.getProperty("unknown")).isNull();
+	}
+
 	class Person {
 
 		Addresses addresses;
@@ -484,6 +545,24 @@ public class TypeDiscovererUnitTests {
 
 	static abstract class SomeType<Self extends SomeType<Self>> {
 
+	}
+
+	static class SuperclassWithProperties {
+		private CharSequence theOne;
+		private String theOther;
+	}
+
+	class TheOne extends SuperclassWithProperties {
+		private String theOne;
+	}
+
+	static class WithAccessorOnlyProperty {
+
+		Long field;
+
+		public String getAccessorOnly() {
+			return null;
+		}
 	}
 
 	@SuppressWarnings("rawtypes")
